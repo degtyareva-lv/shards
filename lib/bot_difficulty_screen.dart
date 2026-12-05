@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 
 import 'app_theme.dart';
 import 'board_style.dart';
+import 'expert_bot_stats.dart';
 import 'game_screen.dart';
 import 'logic/bot.dart';
 import 'logic/board.dart';
@@ -23,6 +24,7 @@ class BotDifficultyScreen extends StatelessWidget {
     required this.soundsEnabled,
     this.random,
     this.onMatchChanged,
+    this.expertBotStats,
   });
 
   final BoardStyle boardStyle;
@@ -32,6 +34,7 @@ class BotDifficultyScreen extends StatelessWidget {
   final bool soundsEnabled;
   final math.Random? random;
   final ValueChanged<SavedMatch?>? onMatchChanged;
+  final ExpertBotStats? expertBotStats;
 
   void _startGame(BuildContext context, BotDifficulty difficulty) {
     final playerSide = (random ?? math.Random()).nextBool()
@@ -48,6 +51,7 @@ class BotDifficultyScreen extends StatelessWidget {
           stackDisplayStyle: stackDisplayStyle,
           soundsEnabled: soundsEnabled,
           onMatchChanged: onMatchChanged,
+          expertBotStats: expertBotStats,
         ),
       ),
     );
@@ -80,6 +84,7 @@ class BotDifficultyScreen extends StatelessWidget {
                   for (final difficulty in BotDifficulty.values) ...[
                     _DifficultyCard(
                       difficulty: difficulty,
+                      expertBotStats: expertBotStats,
                       onTap: () => _startGame(context, difficulty),
                     ),
                     if (difficulty != BotDifficulty.values.last)
@@ -105,6 +110,7 @@ class _BotMatchReadyScreen extends StatefulWidget {
     required this.stackDisplayStyle,
     required this.soundsEnabled,
     required this.onMatchChanged,
+    required this.expertBotStats,
   });
 
   static const displayDuration = Duration(seconds: 3);
@@ -117,6 +123,7 @@ class _BotMatchReadyScreen extends StatefulWidget {
   final StackDisplayStyle stackDisplayStyle;
   final bool soundsEnabled;
   final ValueChanged<SavedMatch?>? onMatchChanged;
+  final ExpertBotStats? expertBotStats;
 
   @override
   State<_BotMatchReadyScreen> createState() => _BotMatchReadyScreenState();
@@ -185,6 +192,7 @@ class _BotMatchReadyScreenState extends State<_BotMatchReadyScreen> {
           botDifficulty: widget.difficulty,
           botSide: widget.playerSide.opponent,
           onMatchChanged: widget.onMatchChanged,
+          expertBotStats: widget.expertBotStats,
         ),
       ),
     );
@@ -262,9 +270,14 @@ String _sideLabel(PlayerSide side) =>
     side == PlayerSide.white ? 'белыми' : 'чёрными';
 
 class _DifficultyCard extends StatelessWidget {
-  const _DifficultyCard({required this.difficulty, required this.onTap});
+  const _DifficultyCard({
+    required this.difficulty,
+    required this.expertBotStats,
+    required this.onTap,
+  });
 
   final BotDifficulty difficulty;
+  final ExpertBotStats? expertBotStats;
   final VoidCallback onTap;
 
   @override
@@ -309,14 +322,29 @@ class _DifficultyCard extends StatelessWidget {
                         height: 1.4,
                       ),
                     ),
+                    if (experienced && expertBotStats != null) ...[
+                      const SizedBox(height: 10),
+                      AnimatedBuilder(
+                        animation: expertBotStats!,
+                        builder: (context, _) => Text(
+                          'Победы ${expertBotStats!.wins} · '
+                          'Поражения ${expertBotStats!.losses} · '
+                          'Серия ${expertBotStats!.winStreak} / 3 · '
+                          'Бонусы ${expertBotStats!.bonuses}',
+                          key: const Key('experienced-bot-stats'),
+                          style: const TextStyle(
+                            color: AppColors.accentText,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),
               const SizedBox(width: 12),
-              const Icon(
-                Icons.chevron_right,
-                color: AppColors.textSecondary,
-              ),
+              const Icon(Icons.chevron_right, color: AppColors.textSecondary),
             ],
           ),
         ),

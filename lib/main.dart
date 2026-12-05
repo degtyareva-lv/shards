@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'app_storage.dart';
 import 'app_theme.dart';
 import 'board_style.dart';
+import 'expert_bot_stats.dart';
 import 'game_screen.dart';
 import 'home_screen.dart';
 import 'saved_match.dart';
@@ -23,11 +24,14 @@ Future<void> main() async {
     url: SupabaseConfig.projectUrl,
     publishableKey: SupabaseConfig.publishableKey,
   );
-  runApp(const ShardsApp());
+  final expertBotStats = await ExpertBotStats.load();
+  runApp(ShardsApp(expertBotStats: expertBotStats));
 }
 
 class ShardsApp extends StatefulWidget {
-  const ShardsApp({super.key});
+  const ShardsApp({super.key, this.expertBotStats});
+
+  final ExpertBotStats? expertBotStats;
 
   @override
   State<ShardsApp> createState() => _ShardsAppState();
@@ -35,6 +39,8 @@ class ShardsApp extends StatefulWidget {
 
 class _ShardsAppState extends State<ShardsApp> {
   final _navigatorKey = GlobalKey<NavigatorState>();
+
+  late final ExpertBotStats _expertBotStats;
 
   BoardStyle _boardStyle = BoardStyle.offlineClassic;
   ShardStyle _shardStyle = ShardStyle.classicHexagon;
@@ -47,6 +53,7 @@ class _ShardsAppState extends State<ShardsApp> {
   @override
   void initState() {
     super.initState();
+    _expertBotStats = widget.expertBotStats ?? ExpertBotStats.inMemory();
     _loadPreferences();
     _loadSavedMatch();
   }
@@ -216,6 +223,7 @@ class _ShardsAppState extends State<ShardsApp> {
         onStackDisplayStyleChanged: _selectStackDisplayStyle,
         soundsEnabled: _soundsEnabled,
         onSoundsEnabledChanged: _setSoundsEnabled,
+        expertBotStats: _expertBotStats,
         savedMatch: _savedMatch,
         onResumeMatch: _savedMatch == null
             ? null
@@ -241,6 +249,7 @@ class _ShardsAppState extends State<ShardsApp> {
           botDifficulty: savedMatch.botDifficulty,
           botSide: savedMatch.botSide,
           trainingMode: savedMatch.trainingMode,
+          expertBotStats: _expertBotStats,
           onMatchChanged: _onMatchChanged,
         ),
       ),

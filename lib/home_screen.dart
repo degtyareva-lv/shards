@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'app_theme.dart';
 import 'board_style.dart';
 import 'bot_difficulty_screen.dart';
+import 'expert_bot_stats.dart';
 import 'game_screen.dart';
 import 'rules_screen.dart';
 import 'settings_screen.dart';
@@ -28,6 +29,7 @@ class HomeScreen extends StatelessWidget {
     this.onStackDisplayStyleChanged,
     this.soundsEnabled = true,
     this.onSoundsEnabledChanged,
+    this.expertBotStats,
     this.savedMatch,
     this.onResumeMatch,
     this.onMatchChanged,
@@ -44,6 +46,7 @@ class HomeScreen extends StatelessWidget {
   final ValueChanged<StackDisplayStyle>? onStackDisplayStyleChanged;
   final bool soundsEnabled;
   final ValueChanged<bool>? onSoundsEnabledChanged;
+  final ExpertBotStats? expertBotStats;
   final SavedMatch? savedMatch;
   final VoidCallback? onResumeMatch;
   final ValueChanged<SavedMatch?>? onMatchChanged;
@@ -116,6 +119,63 @@ class HomeScreen extends StatelessWidget {
                                       fontWeight: FontWeight.w400,
                                     ),
                               ),
+                              if (expertBotStats != null) ...[
+                                const SizedBox(height: 16),
+                                AnimatedBuilder(
+                                  animation: expertBotStats!,
+                                  builder: (context, child) => Container(
+                                    key: const Key('home-expert-bot-stats'),
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: AppColors.surface,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(
+                                        color: AppColors.border,
+                                      ),
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        const Icon(
+                                          Icons.psychology_alt_rounded,
+                                          color: AppColors.accent,
+                                        ),
+                                        const SizedBox(width: 10),
+                                        Expanded(
+                                          child: Text(
+                                            'Опытный бот · '
+                                            'Победы ${expertBotStats!.wins} · '
+                                            'Поражения ${expertBotStats!.losses}\n'
+                                            'Серия ${expertBotStats!.winStreak} / 3',
+                                            style: const TextStyle(
+                                              color: AppColors.textSecondary,
+                                              fontSize: 12,
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Column(
+                                          children: [
+                                            const Icon(
+                                              Icons.stars_rounded,
+                                              color: AppColors.accent,
+                                            ),
+                                            Text(
+                                              '${expertBotStats!.bonuses}',
+                                              key: const Key(
+                                                'home-expert-bot-bonuses',
+                                              ),
+                                              style: const TextStyle(
+                                                fontWeight: FontWeight.w800,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
                               if (storageError case final error?) ...[
                                 const SizedBox(height: 16),
                                 Container(
@@ -125,9 +185,7 @@ class HomeScreen extends StatelessWidget {
                                   decoration: BoxDecoration(
                                     color: AppColors.surface,
                                     borderRadius: BorderRadius.circular(14),
-                                    border: Border.all(
-                                      color: AppColors.error,
-                                    ),
+                                    border: Border.all(color: AppColors.error),
                                   ),
                                   child: Text(
                                     error,
@@ -148,9 +206,7 @@ class HomeScreen extends StatelessWidget {
                                   decoration: BoxDecoration(
                                     color: AppColors.surface,
                                     borderRadius: BorderRadius.circular(18),
-                                    border: Border.all(
-                                      color: AppColors.accent,
-                                    ),
+                                    border: Border.all(color: AppColors.accent),
                                   ),
                                   child: Column(
                                     crossAxisAlignment:
@@ -199,6 +255,7 @@ class HomeScreen extends StatelessWidget {
                                     shardColorScheme: shardColorScheme,
                                     stackDisplayStyle: stackDisplayStyle,
                                     soundsEnabled: soundsEnabled,
+                                    expertBotStats: expertBotStats,
                                     onMatchChanged: onMatchChanged,
                                   ),
                                 ),
@@ -217,6 +274,7 @@ class HomeScreen extends StatelessWidget {
                                     shardColorScheme: shardColorScheme,
                                     stackDisplayStyle: stackDisplayStyle,
                                     soundsEnabled: soundsEnabled,
+                                    expertBotStats: expertBotStats,
                                     onMatchChanged: onMatchChanged,
                                   ),
                                 ),
@@ -227,10 +285,8 @@ class HomeScreen extends StatelessWidget {
                                 label: 'Игра по сети',
                                 subtitle: 'Соперники, комнаты и рейтинг Elo',
                                 icon: Icons.public,
-                                onPressed: () => _open(
-                                  context,
-                                  const OnlineHubScreen(),
-                                ),
+                                onPressed: () =>
+                                    _open(context, const OnlineHubScreen()),
                               ),
                               const SizedBox(height: 12),
                               _MenuButton(

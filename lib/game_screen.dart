@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/rendering.dart';
 
 import 'app_theme.dart';
 import 'board_style.dart';
+import 'expert_bot_stats.dart';
 import 'logic/board.dart';
 import 'logic/bot.dart';
 import 'logic/dice.dart';
@@ -32,6 +34,7 @@ class GameScreen extends StatefulWidget {
     this.soundsEnabled = true,
     this.botDifficulty,
     this.botSide = PlayerSide.black,
+    this.expertBotStats,
     this.onMatchChanged,
     this.onlinePlayerSide,
     this.onlineGameCode,
@@ -57,6 +60,7 @@ class GameScreen extends StatefulWidget {
   final bool soundsEnabled;
   final BotDifficulty? botDifficulty;
   final PlayerSide botSide;
+  final ExpertBotStats? expertBotStats;
   final ValueChanged<SavedMatch?>? onMatchChanged;
   final PlayerSide? onlinePlayerSide;
   final String? onlineGameCode;
@@ -110,6 +114,10 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   DateTime? _onlineDeadline;
   Duration? _onlineTimeRemaining;
   bool _onlineTimeoutCalled = false;
+  bool _expertMatchHasProgress = false;
+  bool _expertUndoAvailable = false;
+  bool _expertResultRecorded = false;
+  bool _expertBonusAwardedInMatch = false;
   String? _noReserveSpaceNotice;
   bool _botTurnScheduled = false;
   bool _botTurnRunning = false;
@@ -125,6 +133,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   bool get _isBotTurn =>
       widget.botDifficulty != null && _game.currentPlayer == _botSide;
+
+  bool get _isExperiencedBotGame =>
+      widget.botDifficulty == BotDifficulty.experienced;
 
   bool get _inputBlocked =>
       _isBotTurn ||
@@ -146,6 +157,11 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     _random = widget.random ?? math.Random();
     _botSide = widget.botSide;
     _game = widget.initialState ?? GameState.newGame();
+    _expertMatchHasProgress =
+        _isExperiencedBotGame &&
+        widget.initialState != null &&
+        jsonEncode(widget.initialState!.toJson()) !=
+            jsonEncode(GameState.newGame().toJson());
     _onlineDeadline = widget.onlineTurnDeadline;
     _history.add(_GameHistoryEntry(game: _game, description: 'Начало партии'));
     _diceValues = List.unmodifiable(widget.initialDiceValues);
@@ -193,8 +209,11 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     void update() {
       if (!mounted) return;
       final remaining = deadline.difference(DateTime.now());
-      setState(() => _onlineTimeRemaining =
-          remaining.isNegative ? Duration.zero : remaining);
+      setState(
+        () => _onlineTimeRemaining = remaining.isNegative
+            ? Duration.zero
+            : remaining,
+      );
       if (remaining <= Duration.zero &&
           _game.currentPlayer != widget.onlinePlayerSide &&
           !_onlineTimeoutCalled) {
@@ -257,10 +276,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       if (bonusRoll) {
         _game = _game.rollBonus(diceValues.single);
       } else {
-        _game = _game.beginTurn(
-          dieOne: diceValues[0],
-          dieTwo: diceValues[1],
-        );
+        _game = _game.beginTurn(dieOne: diceValues[0], dieTwo: diceValues[1]);
         _turnActive = true;
       }
       _pendingDiceValues = const [];
@@ -271,8 +287,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
     final diceAnimationCompleter = _diceAnimationCompleter;
     _diceAnimationCompleter = null;
-    if (diceAnimationCompleter != null &&
-        !diceAnimationCompleter.isCompleted) {
+    if (diceAnimationCompleter != null && !diceAnimationCompleter.isCompleted) {
       diceAnimationCompleter.complete();
     }
     _emitSavedMatch();
@@ -318,6 +333,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    _recordExpertAbandonedGame();
     _botStartTimer?.cancel();
     _diceFinishTimer?.cancel();
     _diceSettlingTimer?.cancel();
@@ -345,6 +361,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   }
 
   void _emitSavedMatch() {
+    _recordExpertResultIfNeeded();
     widget.onOnlineStateChanged?.call(_game, _diceValues, _turnActive);
     final onMatchChanged = widget.onMatchChanged;
     if (onMatchChanged == null) {
@@ -367,6 +384,69 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         botDifficulty: widget.botDifficulty,
         botSide: _botSide,
         trainingMode: widget.trainingMode,
+      ),
+    );
+  }
+
+  void _recordExpertResultIfNeeded() {
+    final winner = _game.winner;
+    final stats = widget.expertBotStats;
+    if (!_isExperiencedBotGame ||
+        !_expertMatchHasProgress ||
+        _expertResultRecorded ||
+        winner == null ||
+        stats == null) {
+      return;
+    }
+
+    _expertResultRecorded = true;
+    if (winner == _playerSide) {
+      unawaited(_recordExpertWin(stats));
+    } else {
+      unawaited(_recordExpertLoss(stats));
+    }
+  }
+
+  Future<void> _recordExpertWin(ExpertBotStats stats) async {
+    try {
+      final bonusAwarded = await stats.recordWin();
+      if (mounted && bonusAwarded) {
+        setState(() => _expertBonusAwardedInMatch = true);
+      }
+    } catch (error, stackTrace) {
+      _reportExpertStatsError(error, stackTrace);
+    }
+  }
+
+  Future<void> _recordExpertLoss(ExpertBotStats stats) async {
+    try {
+      await stats.recordLoss();
+    } catch (error, stackTrace) {
+      _reportExpertStatsError(error, stackTrace);
+    }
+  }
+
+  void _recordExpertAbandonedGame() {
+    final stats = widget.expertBotStats;
+    if (!_isExperiencedBotGame ||
+        !_expertMatchHasProgress ||
+        _expertResultRecorded ||
+        stats == null) {
+      return;
+    }
+    _expertResultRecorded = true;
+    unawaited(_recordExpertLoss(stats));
+  }
+
+  void _reportExpertStatsError(Object error, StackTrace stackTrace) {
+    FlutterError.reportError(
+      FlutterErrorDetails(
+        exception: error,
+        stack: stackTrace,
+        library: 'expert bot statistics',
+        context: ErrorDescription(
+          'while updating persistent player statistics',
+        ),
       ),
     );
   }
@@ -537,9 +617,12 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
 
   void _scheduleDiceFinishFallback() {
     _diceFinishTimer?.cancel();
-    _diceFinishTimer = Timer(diceRollDuration + const Duration(milliseconds: 50), () {
-      _finishDiceAnimation();
-    });
+    _diceFinishTimer = Timer(
+      diceRollDuration + const Duration(milliseconds: 50),
+      () {
+        _finishDiceAnimation();
+      },
+    );
   }
 
   Future<void> _waitForDiceAnimation() async {
@@ -572,7 +655,6 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     _emitSavedMatch();
     _scheduleBotTurn();
   }
-
 
   int get _placementCount {
     final freeCells = Board.cellsInRow(Board.homeRow(_game.currentPlayer))
@@ -649,6 +731,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   }
 
   void _resetGame({PlayerSide? botSide}) {
+    _recordExpertAbandonedGame();
     _botStartTimer?.cancel();
     _diceFinishTimer?.cancel();
     _diceFinishTimer = null;
@@ -687,6 +770,10 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       _pendingCaptureFlip = null;
       _captureFlip = null;
       _winnerSoundPlayed = false;
+      _expertMatchHasProgress = false;
+      _expertUndoAvailable = false;
+      _expertResultRecorded = false;
+      _expertBonusAwardedInMatch = false;
       _botError = null;
       _noReserveSpaceNotice = null;
       _selectedPlacements.clear();
@@ -709,6 +796,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
     _playSound(GameSound.diceRoll);
     setState(() {
       if (!botInitiated) {
+        if (_isExperiencedBotGame) {
+          _expertUndoAvailable = false;
+        }
         if (widget.trainingMode || widget.botDifficulty != null) {
           _undoGame = _game;
           _undoDiceValues = const [];
@@ -825,6 +915,12 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         direction: move.direction,
         distance: move.distance,
       );
+      if (_isExperiencedBotGame) {
+        _expertMatchHasProgress = true;
+        if (previousGame.currentPlayer == _playerSide && _undoGame != null) {
+          _expertUndoAvailable = true;
+        }
+      }
       if (widget.trainingMode) {
         _undoGame = previousGame;
         _undoDiceValues = previousDiceValues;
@@ -848,14 +944,14 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       ..forward(from: 0);
   }
 
-  void _undoLastMove() {
+  bool _undoLastMove() {
     final previousGame = _undoGame;
     final previousDiceValues = _undoDiceValues;
     final previousHistoryLength = _undoHistoryLength;
     if ((!widget.trainingMode && widget.botDifficulty == null) ||
         previousGame == null ||
         _animationInProgress) {
-      return;
+      return false;
     }
 
     _movementController.stop();
@@ -880,6 +976,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       _pendingCaptureFlip = null;
       _captureFlip = null;
       _winnerSoundPlayed = false;
+      _expertUndoAvailable = false;
       _noReserveSpaceNotice = null;
       _selectedPlacements.clear();
       if (previousHistoryLength != null &&
@@ -889,6 +986,28 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
       _undoHistoryLength = null;
     });
     _emitSavedMatch();
+    return true;
+  }
+
+  void _undoExpertTurn() {
+    final stats = widget.expertBotStats;
+    if (stats == null ||
+        stats.bonuses == 0 ||
+        !_expertUndoAvailable ||
+        _game.winner != null) {
+      return;
+    }
+    if (_undoLastMove()) {
+      unawaited(_spendExpertBonus(stats));
+    }
+  }
+
+  Future<void> _spendExpertBonus(ExpertBotStats stats) async {
+    try {
+      await stats.spendBonus();
+    } catch (error, stackTrace) {
+      _reportExpertStatsError(error, stackTrace);
+    }
   }
 
   void _recordHistory(String description) {
@@ -1218,7 +1337,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: isLocalTurn ? AppColors.accentText : AppColors.textSecondary,
+                color: isLocalTurn
+                    ? AppColors.accentText
+                    : AppColors.textSecondary,
                 fontWeight: isLocalTurn ? FontWeight.w700 : FontWeight.normal,
               ),
             ),
@@ -1257,7 +1378,9 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
               overflow: TextOverflow.ellipsis,
               textAlign: TextAlign.end,
               style: TextStyle(
-                color: !isLocalTurn ? AppColors.accentText : AppColors.textSecondary,
+                color: !isLocalTurn
+                    ? AppColors.accentText
+                    : AppColors.textSecondary,
                 fontWeight: !isLocalTurn ? FontWeight.w700 : FontWeight.normal,
               ),
             ),
@@ -1357,8 +1480,7 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
             tooltip: widget.onlinePlayerSide == null
                 ? 'Новая партия'
                 : 'Нельзя перезапустить онлайн-игру',
-            onPressed:
-                widget.onlinePlayerSide == null ? _startNewGame : null,
+            onPressed: widget.onlinePlayerSide == null ? _startNewGame : null,
             icon: const Icon(Icons.refresh),
           ),
         ],
@@ -1367,11 +1489,17 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
   }
 
   Widget _buildControls(PlayerSide? winner) {
+    final hasUndoSnapshot =
+        _undoGame != null && !_inputBlocked && !_animationInProgress;
     final canUndo =
-        _undoGame != null &&
-        (widget.trainingMode || widget.botDifficulty != null) &&
-        !_inputBlocked &&
-        !_animationInProgress;
+        hasUndoSnapshot &&
+        (widget.trainingMode ||
+            (widget.botDifficulty == BotDifficulty.novice) ||
+            (_isExperiencedBotGame &&
+                _expertUndoAvailable &&
+                winner == null &&
+                (widget.expertBotStats?.bonuses ?? 0) > 0));
+    final showUndo = _isExperiencedBotGame || canUndo;
     final canPlace =
         !_inputBlocked &&
         _turnActive &&
@@ -1388,189 +1516,239 @@ class _GameScreenState extends State<GameScreen> with TickerProviderStateMixin {
         _game.legalMoves.isEmpty &&
         !_game.mustPlayBonus;
 
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 11, 14, 14),
-      decoration: const BoxDecoration(
-        color: AppColors.surface,
-        border: Border(top: BorderSide(color: AppColors.border)),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Wrap(
-            alignment: WrapAlignment.center,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 10,
-            runSpacing: 8,
+    final panelHeight = (MediaQuery.sizeOf(context).height * 0.3)
+        .clamp(176.0, 260.0)
+        .toDouble();
+
+    return SizedBox(
+      key: const Key('game-controls-panel'),
+      height: panelHeight,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(14, 11, 14, 14),
+        decoration: const BoxDecoration(
+          color: AppColors.surface,
+          border: Border(top: BorderSide(color: AppColors.border)),
+        ),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Semantics(
-                liveRegion: true,
-                label: 'Этап хода: $_turnPhaseLabel',
-                child: _InfoChip(
-                  icon: Icons.flag_outlined,
-                  label: 'Этап',
-                  value: _turnPhaseLabel,
+              if (_expertBonusAwardedInMatch)
+                Container(
+                  key: const Key('expert-bot-bonus-awarded'),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.accentSoft,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.accent),
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.emoji_events_rounded, color: AppColors.accent),
+                      SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'Серия из 3 побед! Вы получили +1 бонус.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: AppColors.accentText,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 8,
+                children: [
+                  Semantics(
+                    liveRegion: true,
+                    label: 'Этап хода: $_turnPhaseLabel',
+                    child: _InfoChip(
+                      icon: Icons.flag_outlined,
+                      label: 'Этап',
+                      value: _turnPhaseLabel,
+                    ),
+                  ),
+                  AnimatedBuilder(
+                    animation: _diceController,
+                    builder: (context, child) => _DiceDisplay(
+                      values: _diceValues,
+                      rolling: _diceRolling,
+                      bonusRoll: _pendingBonusRoll,
+                      progress: _diceController.value,
+                    ),
+                  ),
+                  _InfoChip(
+                    icon: Icons.inventory_2_outlined,
+                    label: 'Резерв',
+                    value: '${_game.reserveCount}',
+                  ),
+                  if (_turnActive && _game.remainingDistances.isNotEmpty)
+                    _InfoChip(
+                      icon: Icons.directions,
+                      label: 'Осталось',
+                      value: _game.remainingDistances.join(' · '),
+                    ),
+                  _InfoChip(
+                    icon: Icons.circle,
+                    label: 'На поле',
+                    value:
+                        '${_game.shardCount(PlayerSide.white)} : '
+                        '${_game.shardCount(PlayerSide.black)}',
+                  ),
+                ],
               ),
-              AnimatedBuilder(
-                animation: _diceController,
-                builder: (context, child) => _DiceDisplay(
-                  values: _diceValues,
-                  rolling: _diceRolling,
-                  bonusRoll: _pendingBonusRoll,
-                  progress: _diceController.value,
-                ),
-              ),
-              _InfoChip(
-                icon: Icons.inventory_2_outlined,
-                label: 'Резерв',
-                value: '${_game.reserveCount}',
-              ),
-              if (_turnActive && _game.remainingDistances.isNotEmpty)
-                _InfoChip(
-                  icon: Icons.directions,
-                  label: 'Осталось',
-                  value: _game.remainingDistances.join(' · '),
-                ),
-              _InfoChip(
-                icon: Icons.circle,
-                label: 'На поле',
-                value:
-                    '${_game.shardCount(PlayerSide.white)} : '
-                    '${_game.shardCount(PlayerSide.black)}',
+              const SizedBox(height: 10),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('show-game-history'),
+                    onPressed: _showHistory,
+                    icon: const Icon(Icons.history),
+                    label: const Text('История'),
+                  ),
+                  if (showUndo)
+                    OutlinedButton.icon(
+                      key: const Key('undo-last-move'),
+                      onPressed: canUndo
+                          ? _isExperiencedBotGame
+                                ? _undoExpertTurn
+                                : _undoLastMove
+                          : null,
+                      icon: const Icon(Icons.undo),
+                      label: Text(
+                        _isExperiencedBotGame
+                            ? 'Отменить ход '
+                                  '(${widget.expertBotStats?.bonuses ?? 0})'
+                            : widget.botDifficulty == null
+                            ? 'Отменить перемещение'
+                            : 'Отменить ход и ответ бота',
+                      ),
+                    ),
+                  if (winner == null && !_turnActive && !_inputBlocked)
+                    FilledButton.icon(
+                      key: const Key('roll-dice'),
+                      onPressed: _diceRolling || _diceSettling
+                          ? null
+                          : _rollDice,
+                      icon: const Icon(Icons.casino),
+                      label: Text(
+                        _diceRolling
+                            ? 'Бросаем...'
+                            : _diceSettling
+                            ? 'Кубики остановились'
+                            : 'Бросить кубики',
+                      ),
+                    ),
+                  if (winner == null &&
+                      !_inputBlocked &&
+                      !_animationInProgress &&
+                      _game.canRollBonus)
+                    FilledButton.icon(
+                      key: const Key('roll-bonus'),
+                      onPressed: _rollBonus,
+                      icon: const Icon(Icons.casino),
+                      label: const Text('Бонусный бросок'),
+                    ),
+                  if (canPlace)
+                    FilledButton.icon(
+                      key: const Key('place-reserve'),
+                      onPressed: _beginReservePlacement,
+                      icon: const Icon(Icons.add_circle_outline),
+                      label: Text(
+                        _placementMode
+                            ? 'Выберите пустую ячейку'
+                            : 'Выставить из резерва (${_game.pendingReserveCount})',
+                      ),
+                    ),
+                  if (canSkipBonus)
+                    OutlinedButton(
+                      key: const Key('skip-bonus'),
+                      onPressed: _game.pendingReserveCount == 0
+                          ? () {
+                              setState(_finishTurn);
+                            }
+                          : null,
+                      child: const Text('Закончить ход'),
+                    ),
+                  if (_noReserveSpaceNotice != null)
+                    Text(
+                      _noReserveSpaceNotice!,
+                      key: const Key('no-reserve-space-notice'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: AppColors.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  if (_turnActive && _hasUnavailableTrainingShards)
+                    const Text(
+                      'Метка показывает шарды, которыми нельзя ходить',
+                      key: Key('training-lock-legend'),
+                      style: TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  if (_turnActive && _game.mustPlayBonus)
+                    const Text(
+                      'Нужно сделать третий ход',
+                      style: TextStyle(color: AppColors.accentText),
+                    ),
+                  if (_isBotTurn && winner == null && !_animationInProgress)
+                    Text(
+                      _botError ??
+                          (_turnActive
+                              ? 'Бот выбирает ход...'
+                              : 'Бот готовится к ходу...'),
+                      key: const Key('bot-status'),
+                      style: TextStyle(
+                        color: _botError == null
+                            ? AppColors.textSecondary
+                            : AppColors.error,
+                      ),
+                    ),
+                  if (winner != null)
+                    Text(
+                      'Партия завершена',
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                        color: AppColors.accentText,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  if (_animationInProgress)
+                    Text(
+                      _diceRolling
+                          ? 'Кубики бросаются...'
+                          : _captureFlip != null
+                          ? 'Переворот пленённых шардов...'
+                          : 'Перемещение...',
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                  if (_placementMode)
+                    Text(
+                      'Размещено: ${_selectedPlacements.length}/$_placementCount',
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                ],
               ),
             ],
           ),
-          const SizedBox(height: 10),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              OutlinedButton.icon(
-                key: const Key('show-game-history'),
-                onPressed: _showHistory,
-                icon: const Icon(Icons.history),
-                label: const Text('История'),
-              ),
-              if (canUndo)
-                OutlinedButton.icon(
-                  key: const Key('undo-last-move'),
-                  onPressed: _animationInProgress ? null : _undoLastMove,
-                  icon: const Icon(Icons.undo),
-                  label: Text(
-                    widget.botDifficulty == null
-                        ? 'Отменить перемещение'
-                        : 'Отменить ход и ответ бота',
-                  ),
-                ),
-              if (winner == null && !_turnActive && !_inputBlocked)
-                FilledButton.icon(
-                  key: const Key('roll-dice'),
-                  onPressed: _diceRolling || _diceSettling ? null : _rollDice,
-                  icon: const Icon(Icons.casino),
-                  label: Text(
-                    _diceRolling
-                        ? 'Бросаем...'
-                        : _diceSettling
-                        ? 'Кубики остановились'
-                        : 'Бросить кубики',
-                  ),
-                ),
-              if (winner == null &&
-                  !_inputBlocked &&
-                  !_animationInProgress &&
-                  _game.canRollBonus)
-                FilledButton.icon(
-                  key: const Key('roll-bonus'),
-                  onPressed: _rollBonus,
-                  icon: const Icon(Icons.casino),
-                  label: const Text('Бонусный бросок'),
-                ),
-              if (canPlace)
-                FilledButton.icon(
-                  key: const Key('place-reserve'),
-                  onPressed: _beginReservePlacement,
-                  icon: const Icon(Icons.add_circle_outline),
-                  label: Text(
-                    _placementMode
-                        ? 'Выберите пустую ячейку'
-                        : 'Выставить из резерва (${_game.pendingReserveCount})',
-                  ),
-                ),
-              if (canSkipBonus)
-                OutlinedButton(
-                  key: const Key('skip-bonus'),
-                  onPressed: _game.pendingReserveCount == 0
-                      ? () {
-                          setState(_finishTurn);
-                        }
-                      : null,
-                  child: const Text('Закончить ход'),
-                ),
-              if (_noReserveSpaceNotice != null)
-                Text(
-                  _noReserveSpaceNotice!,
-                  key: const Key('no-reserve-space-notice'),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: AppColors.error,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              if (_turnActive && _hasUnavailableTrainingShards)
-                const Text(
-                  'Метка показывает шарды, которыми нельзя ходить',
-                  key: Key('training-lock-legend'),
-                  style: TextStyle(
-                    color: AppColors.textSecondary,
-                    fontSize: 12,
-                  ),
-                ),
-              if (_turnActive && _game.mustPlayBonus)
-                const Text(
-                  'Нужно сделать третий ход',
-                  style: TextStyle(color: AppColors.accentText),
-                ),
-              if (_isBotTurn && winner == null && !_animationInProgress)
-                Text(
-                  _botError ??
-                      (_turnActive
-                          ? 'Бот выбирает ход...'
-                          : 'Бот готовится к ходу...'),
-                  key: const Key('bot-status'),
-                  style: TextStyle(
-                    color: _botError == null
-                        ? AppColors.textSecondary
-                        : AppColors.error,
-                  ),
-                ),
-              if (winner != null)
-                Text(
-                  'Партия завершена',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    color: AppColors.accentText,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              if (_animationInProgress)
-                Text(
-                  _diceRolling
-                      ? 'Кубики бросаются...'
-                      : _captureFlip != null
-                      ? 'Переворот пленённых шардов...'
-                      : 'Перемещение...',
-                  style: const TextStyle(color: AppColors.textSecondary),
-                ),
-              if (_placementMode)
-                Text(
-                  'Размещено: ${_selectedPlacements.length}/$_placementCount',
-                  style: const TextStyle(color: AppColors.textSecondary),
-                ),
-            ],
-          ),
-        ],
+        ),
       ),
     );
   }

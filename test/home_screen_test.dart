@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shards/app_theme.dart';
 import 'package:shards/board_style.dart';
+import 'package:shards/expert_bot_stats.dart';
 import 'package:shards/game_screen.dart';
 import 'package:shards/home_screen.dart';
 import 'package:shards/logic/board.dart';
@@ -168,13 +169,25 @@ void main() {
   });
 
   testWidgets('bot menu offers both difficulty levels', (tester) async {
-    await tester.pumpWidget(
-      const MaterialApp(home: HomeScreen(soundsEnabled: false)),
+    final expertStats = ExpertBotStats.inMemory(
+      wins: 2,
+      losses: 1,
+      winStreak: 2,
+      bonuses: 4,
     );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeScreen(soundsEnabled: false, expertBotStats: expertStats),
+      ),
+    );
+    expect(find.byKey(const Key('home-expert-bot-stats')), findsOneWidget);
+    expect(find.byKey(const Key('home-expert-bot-bonuses')), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('home-bot')));
     await tester.pumpAndSettle();
     expect(find.text('Выберите сложность'), findsOneWidget);
+    expect(find.byKey(const Key('experienced-bot-stats')), findsOneWidget);
+    expect(find.textContaining('Бонусы 4'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('bot-difficulty-experienced')));
     await tester.pumpAndSettle();

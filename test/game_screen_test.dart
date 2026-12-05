@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shards/expert_bot_stats.dart';
 import 'package:shards/game_screen.dart';
 import 'package:shards/logic/board.dart';
 import 'package:shards/logic/bot.dart';
@@ -15,6 +16,106 @@ import 'package:shards/stack_display_style.dart';
 import 'package:shards/sound_effects.dart';
 
 void main() {
+  testWidgets('experienced bot undo consumes one bonus after a player move', (
+    tester,
+  ) async {
+    final stats = ExpertBotStats.inMemory(bonuses: 1);
+    final matches = <SavedMatch?>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GameScreen(
+          botDifficulty: BotDifficulty.experienced,
+          botSide: PlayerSide.black,
+          expertBotStats: stats,
+          onMatchChanged: matches.add,
+          random: math.Random(42),
+          soundPlayer: _RecordingGameSoundPlayer(),
+        ),
+      ),
+    );
+
+    OutlinedButton undoButton() => tester.widget(
+      find.byKey(const Key('undo-last-move')),
+    );
+    expect(undoButton().onPressed, isNull);
+    expect(find.text('Отменить ход (1)'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('roll-dice')));
+    await tester.pump();
+    await tester.pump(diceRollDuration);
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    final move = matches.last!.game.legalMoves.first;
+    final boardRect = tester.getRect(find.byKey(const Key('game-board')));
+    await tester.tapAt(
+      _centerOfCell(boardRect, move.source, whiteAtBottom: true),
+    );
+    await tester.pump();
+    await tester.tapAt(
+      _centerOfCell(boardRect, move.destination, whiteAtBottom: true),
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(undoButton().onPressed, isNotNull);
+    await tester.tap(find.byKey(const Key('undo-last-move')));
+    await tester.pumpAndSettle();
+
+    expect(stats.bonuses, 0);
+    expect(undoButton().onPressed, isNull);
+    expect(find.text('Отменить ход (0)'), findsOneWidget);
+    expect(find.byKey(const Key('roll-dice')), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(stats.losses, 1);
+  });
+
+  testWidgets('experienced bot win updates stats and announces streak bonus', (
+    tester,
+  ) async {
+    final stats = ExpertBotStats.inMemory(winStreak: 2);
+    final game = GameState.fromPosition(
+      stacks: {
+        for (var column = 0; column < 6; column++)
+          Cell(17, column): [Shard(id: column + 1, owner: PlayerSide.white)],
+        const Cell(16, 7): [const Shard(id: 7, owner: PlayerSide.white)],
+        const Cell(2, 0): [const Shard(id: 8, owner: PlayerSide.black)],
+      },
+      reserve: const [],
+    ).beginTurn(dieOne: 1, dieTwo: 4);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GameScreen(
+          initialState: game,
+          initialDiceValues: const [1, 4],
+          initialTurnActive: true,
+          botDifficulty: BotDifficulty.experienced,
+          botSide: PlayerSide.black,
+          expertBotStats: stats,
+          soundPlayer: _RecordingGameSoundPlayer(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final boardRect = tester.getRect(find.byKey(const Key('game-board')));
+    await tester.tapAt(
+      _centerOfCell(boardRect, const Cell(16, 7), whiteAtBottom: true),
+    );
+    await tester.pump();
+    await tester.tapAt(
+      _centerOfCell(boardRect, const Cell(17, 6), whiteAtBottom: true),
+    );
+    await tester.pumpAndSettle();
+
+    expect(stats.wins, 1);
+    expect(stats.winStreak, 0);
+    expect(stats.bonuses, 6);
+    expect(find.byKey(const Key('expert-bot-bonus-awarded')), findsOneWidget);
+  });
+
   testWidgets('online game locks the board until the local side is active', (
     tester,
   ) async {
@@ -66,7 +167,6 @@ void main() {
     await tester.tap(find.byKey(const Key('roll-dice')));
     await tester.pump();
 
-
     expect(find.byKey(const Key('roll-dice')), findsOneWidget);
     expect(find.text('Бросаем...'), findsOneWidget);
     expect(find.text('Кубики бросаются...'), findsOneWidget);
@@ -94,6 +194,31 @@ void main() {
 
     expect(find.byKey(const Key('roll-dice')), findsNothing);
     expect(find.text('Выберите свой шард'), findsOneWidget);
+  });
+
+  testWidgets('board size stays fixed when the bottom controls change', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: GameScreen()));
+
+    final initialBoardSize = tester.getSize(
+      find.byKey(const Key('game-board')),
+    );
+    final initialControlsSize = tester.getSize(
+      find.byKey(const Key('game-controls-panel')),
+    );
+
+    await tester.tap(find.byKey(const Key('roll-dice')));
+    await tester.pump();
+
+    expect(
+      tester.getSize(find.byKey(const Key('game-board'))),
+      initialBoardSize,
+    );
+    expect(
+      tester.getSize(find.byKey(const Key('game-controls-panel'))),
+      initialControlsSize,
+    );
   });
 
   testWidgets('board zoom resets and history exposes saved positions', (
@@ -309,7 +434,6 @@ void main() {
         ),
       );
       await tester.pump();
-
 
       expect(
         find.byKey(
@@ -580,31 +704,18 @@ void main() {
     (tester) async {
       final stacks = <Cell, List<Shard>>{
         for (var column = 0; column < 10; column++)
-          Cell(2, column): [
-            Shard(id: 100 + column, owner: PlayerSide.white),
-          ],
-        const Cell(9, 1): [
-          const Shard(id: 1, owner: PlayerSide.white),
-        ],
-        const Cell(11, 1): [
-          const Shard(id: 3, owner: PlayerSide.white),
-        ],
-        const Cell(16, 8): [
-          const Shard(id: 2, owner: PlayerSide.black),
-        ],
+          Cell(2, column): [Shard(id: 100 + column, owner: PlayerSide.white)],
+        const Cell(9, 1): [const Shard(id: 1, owner: PlayerSide.white)],
+        const Cell(11, 1): [const Shard(id: 3, owner: PlayerSide.white)],
+        const Cell(16, 8): [const Shard(id: 2, owner: PlayerSide.black)],
       };
       var state = GameState.fromPosition(
         stacks: stacks,
         reserve: [
-          for (var id = 200; id < 210; id++)
-            Shard(id: id, owner: null),
+          for (var id = 200; id < 210; id++) Shard(id: id, owner: null),
         ],
       ).beginTurn(dieOne: 1, dieTwo: 2);
-      state = state.move(
-        shardId: 1,
-        direction: HexDirection.west,
-        distance: 1,
-      );
+      state = state.move(shardId: 1, direction: HexDirection.west, distance: 1);
       final secondMove = state.legalMoves.firstWhere(
         (move) => move.distance == 2 && move.source.row != 2,
       );
@@ -626,18 +737,12 @@ void main() {
       );
       await tester.pump();
 
-      expect(
-        find.byKey(const Key('no-reserve-space-notice')),
-        findsOneWidget,
-      );
+      expect(find.byKey(const Key('no-reserve-space-notice')), findsOneWidget);
       expect(find.byKey(const Key('place-reserve')), findsNothing);
 
       await tester.pump(const Duration(seconds: 2));
 
-      expect(
-        find.byKey(const Key('no-reserve-space-notice')),
-        findsNothing,
-      );
+      expect(find.byKey(const Key('no-reserve-space-notice')), findsNothing);
       expect(find.byKey(const Key('roll-dice')), findsOneWidget);
     },
   );
