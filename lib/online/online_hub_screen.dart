@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -167,6 +169,31 @@ class _OnlineHubScreenState extends State<OnlineHubScreen> {
         initialGame: GameState.newGame(),
       );
       await _openRoom(room);
+    });
+  }
+
+  Future<void> _findRandomOpponent() async {
+    await _runRoomAction(() async {
+      final room = await _service.findOrCreateMatch(
+        turnDurationSeconds: _turnDuration,
+        initialGame: GameState.newGame(),
+      );
+      if (!mounted) return;
+      final status = room['status'];
+      if (status == 'playing') {
+        await _openRoom(room);
+      } else if (status == 'waiting') {
+        final matchedRoom = await Navigator.of(context)
+            .push<Map<String, dynamic>>(
+              MaterialPageRoute(
+                builder: (_) =>
+                    _MatchmakingScreen(service: _service, initialRoom: room),
+              ),
+            );
+        if (matchedRoom != null && mounted) await _openRoom(matchedRoom);
+      } else {
+        throw StateError('Matchmaking returned an unexpected status: $status');
+      }
     });
   }
 
@@ -374,7 +401,7 @@ class _OnlineHubScreenState extends State<OnlineHubScreen> {
             key: const Key('online-profile-rating'),
           ),
           const Divider(height: 28),
-          Text('Создать комнату', style: Theme.of(context).textTheme.titleMedium),
+          Text('Быстрая игра', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           DropdownButtonFormField<int>(
             key: const Key('online-turn-duration'),
@@ -396,12 +423,21 @@ class _OnlineHubScreenState extends State<OnlineHubScreen> {
           ),
           const SizedBox(height: 8),
           FilledButton.icon(
+            key: const Key('online-find-match'),
+            onPressed: _busy ? null : _findRandomOpponent,
+            icon: const Icon(Icons.bolt),
+            label: const Text('Найти случайного соперника'),
+          ),
+          const Divider(height: 28),
+          Text('Игра с другом', style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
             key: const Key('online-create-room'),
             onPressed: _busy ? null : _createRoom,
             icon: const Icon(Icons.add),
             label: const Text('Создать комнату'),
           ),
-          const Divider(height: 28),
+          const SizedBox(height: 8),
           TextField(
             key: const Key('online-room-code'),
             controller: _codeController,
@@ -467,6 +503,124 @@ class _OnlineHubScreenState extends State<OnlineHubScreen> {
           },
         ),
       ],
+    ),
+  );
+}
+
+class _MatchmakingScreen extends StatefulWidget {
+  const _MatchmakingScreen({required this.service, required this.initialRoom});
+
+  final OnlineService service;
+  final Map<String, dynamic> initialRoom;
+
+  @override
+  State<_MatchmakingScreen> createState() => _MatchmakingScreenState();
+}
+
+class _MatchmakingScreenState extends State<_MatchmakingScreen> {
+  late final StreamSubscription<Map<String, dynamic>> _roomSubscription;
+  bool _cancelling = false;
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    final gameId = widget.initialRoom['id'] as String;
+    _roomSubscription = widget.service
+        .watchGame(gameId)
+        .listen(
+          _onRoomUpdate,
+          onError: (Object error, StackTrace stackTrace) {
+            if (mounted) {
+              setState(() => _error = 'Не удалось следить за поиском: $error');
+            }
+          },
+        );
+  }
+
+  @override
+  void dispose() {
+    unawaited(_roomSubscription.cancel());
+    super.dispose();
+  }
+
+  void _onRoomUpdate(Map<String, dynamic> room) {
+    if (room['status'] == 'playing' && mounted) {
+      Navigator.of(context).pop(room);
+    }
+  }
+
+  Future<void> _cancel() async {
+    setState(() {
+      _cancelling = true;
+      _error = null;
+    });
+    try {
+      await widget.service.cancelMatchmaking(
+        widget.initialRoom['id'] as String,
+      );
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _cancelling = false;
+          _error = 'Не удалось отменить поиск: $error';
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope(
+    canPop: false,
+    child: Scaffold(
+      appBar: AppBar(title: const Text('Поиск соперника')),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const CircularProgressIndicator(),
+                const SizedBox(height: 22),
+                Text(
+                  'Ищем случайного соперника...',
+                  style: Theme.of(context).textTheme.titleLarge,
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  'Время на ход: ${widget.initialRoom['turn_duration_sec']} сек.',
+                ),
+                if (_error != null) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                    _error!,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.error,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 24),
+                OutlinedButton(
+                  key: const Key('online-cancel-matchmaking'),
+                  onPressed: _cancelling ? null : _cancel,
+                  child: _cancelling
+                      ? const SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Отмена'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     ),
   );
 }

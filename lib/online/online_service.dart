@@ -81,6 +81,26 @@ class OnlineService {
           )
           as Map<String, dynamic>;
 
+  Future<Map<String, dynamic>> findOrCreateMatch({
+    required int turnDurationSeconds,
+    required GameState initialGame,
+  }) async =>
+      await client.rpc(
+            'find_or_create_match',
+            params: {
+              'p_board_state': initialGame.toJson(),
+              'p_turn_duration_sec': turnDurationSeconds,
+            },
+          )
+          as Map<String, dynamic>;
+
+  Future<void> cancelMatchmaking(String gameId) async {
+    await client.rpc(
+      'cancel_matchmaking',
+      params: {'p_game_id': gameId},
+    );
+  }
+
   Future<Map<String, dynamic>> joinGame(String code) async =>
       await client.rpc(
             'join_game',
